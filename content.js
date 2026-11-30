@@ -365,6 +365,10 @@
       
       console.log('[LeetCode Extension] Attempting to push to GitHub...');
       const metadata = window.__leetcodePush.metadata[key] || {};
+      // Claim the submission synchronously: the observer can fire again before
+      // the async reply below arrives, which used to send the same push twice.
+      window.__leetcodePush.pending.delete(key);
+      window.__leetcodePush.pending.delete('__unknown__');
       
       if (!isChromeAvailable()) { 
         console.error('[LeetCode Extension] Chrome extension APIs unavailable - aborting push'); 
@@ -448,6 +452,127 @@
   // "assembled from simple geometric primitives" style, rather than a generic
   // widget look or literal robot imagery.
   // ---------------------------------------------------------------------------
+  // In-page toast for the push result, sent by background.js. Unlike
+  // chrome.notifications it does not depend on OS notification settings.
+  // Styled to match the popup and AI panel (same palette and gradient).
+  const TOAST_ID = '__lc2gh_toast';
+  const TOAST_MS = 6000;
+  const TOAST_CHECK_SVG = '<svg viewBox="0 0 24 24" style="width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round"><polyline points="5,12.5 10,17.5 19,7.5"/></svg>';
+  const TOAST_CROSS_SVG = '<svg viewBox="0 0 24 24" style="width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>';
+
+  function showPushToast({ ok, title, detail }) {
+    const old = document.getElementById(TOAST_ID);
+    if (old) old.remove();
+
+    if (!document.getElementById(TOAST_ID + '_style')) {
+      const style = document.createElement('style');
+      style.id = TOAST_ID + '_style';
+      style.textContent = `
+        #${TOAST_ID} {
+          --lc2gh-accent: #FFA116; --lc2gh-success: #3FB950; --lc2gh-danger: #F85149;
+          --lc2gh-text: #E6EDF3; --lc2gh-text-dim: #8A97A8;
+          position: fixed; top: 68px; right: 20px; z-index: 2147483647;
+          width: 320px; box-sizing: border-box; overflow: hidden;
+          display: flex; align-items: flex-start; gap: 12px; padding: 14px 14px 16px 14px;
+          background: linear-gradient(180deg, #1E2634, #0B0F17); color: var(--lc2gh-text);
+          border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.06);
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+          font-size: 13px; line-height: 1.45;
+          animation: __lc2gh_toast_in 0.22s cubic-bezier(.2,.8,.2,1);
+        }
+        #${TOAST_ID}.__lc2gh_out { opacity: 0; transform: translateX(16px); transition: opacity 0.2s ease, transform 0.2s ease; }
+        #${TOAST_ID} .__lc2gh_badge {
+          flex: none; width: 30px; height: 30px; padding: 7px; box-sizing: border-box; border-radius: 8px;
+          color: var(--lc2gh-tone); background: color-mix(in srgb, var(--lc2gh-tone) 16%, transparent);
+          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lc2gh-tone) 40%, transparent);
+        }
+        #${TOAST_ID} .__lc2gh_text { flex: 1; min-width: 0; }
+        #${TOAST_ID} .__lc2gh_title { font-weight: 600; font-size: 13.5px; }
+        #${TOAST_ID} .__lc2gh_brand { font-size: 11px; color: var(--lc2gh-accent); margin-bottom: 2px; letter-spacing: .02em; }
+        #${TOAST_ID} .__lc2gh_detail {
+          margin-top: 4px; font-size: 12px; color: var(--lc2gh-text-dim); word-break: break-word;
+        }
+        #${TOAST_ID} .__lc2gh_detail code {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
+          background: rgba(255,161,22,0.12); color: var(--lc2gh-accent); padding: 1px 5px; border-radius: 4px;
+        }
+        #${TOAST_ID} .__lc2gh_close {
+          flex: none; border: none; background: transparent; color: var(--lc2gh-text-dim); cursor: pointer;
+          font-size: 16px; line-height: 1; padding: 2px 4px; border-radius: 4px;
+        }
+        #${TOAST_ID} .__lc2gh_close:hover { color: var(--lc2gh-text); background: rgba(255,255,255,0.08); }
+        #${TOAST_ID} .__lc2gh_bar {
+          position: absolute; left: 0; bottom: 0; height: 3px; width: 100%;
+          background: var(--lc2gh-accent); transform-origin: left;
+          animation: __lc2gh_toast_bar ${TOAST_MS}ms linear forwards;
+        }
+        #${TOAST_ID}:hover .__lc2gh_bar { animation-play-state: paused; }
+        @keyframes __lc2gh_toast_in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+        @keyframes __lc2gh_toast_bar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+        @media (prefers-reduced-motion: reduce) {
+          #${TOAST_ID} { animation: none; }
+          #${TOAST_ID} .__lc2gh_bar { animation: none; display: none; }
+        }
+      `;
+      document.head.appendChild(style);
+    }
+
+    const toast = document.createElement('div');
+    toast.id = TOAST_ID;
+    toast.setAttribute('role', ok ? 'status' : 'alert');
+    toast.style.setProperty('--lc2gh-tone', ok ? '#3FB950' : '#F85149');
+
+    const badge = document.createElement('div');
+    badge.className = '__lc2gh_badge';
+    badge.innerHTML = ok ? TOAST_CHECK_SVG : TOAST_CROSS_SVG; // static constants only
+
+    const text = document.createElement('div');
+    text.className = '__lc2gh_text';
+    const brand = document.createElement('div');
+    brand.className = '__lc2gh_brand';
+    brand.textContent = 'LeetCode to GitHub';
+    const titleEl = document.createElement('div');
+    titleEl.className = '__lc2gh_title';
+    titleEl.textContent = title;
+    const detailEl = document.createElement('div');
+    detailEl.className = '__lc2gh_detail';
+    if (ok) {
+      const code = document.createElement('code');
+      code.textContent = detail;
+      detailEl.appendChild(code);
+    } else {
+      detailEl.textContent = detail;
+    }
+    text.append(brand, titleEl, detailEl);
+
+    const close = document.createElement('button');
+    close.className = '__lc2gh_close';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.textContent = '×';
+
+    const bar = document.createElement('div');
+    bar.className = '__lc2gh_bar';
+
+    toast.append(badge, text, close, bar);
+    document.body.appendChild(toast);
+
+    let timer;
+    const dismiss = () => {
+      clearTimeout(timer);
+      toast.classList.add('__lc2gh_out');
+      setTimeout(() => toast.remove(), 220);
+    };
+    const arm = (ms) => { clearTimeout(timer); timer = setTimeout(dismiss, ms); };
+    close.addEventListener('click', dismiss);
+    toast.addEventListener('mouseenter', () => clearTimeout(timer));
+    toast.addEventListener('mouseleave', () => arm(1500));
+    arm(TOAST_MS);
+  }
+
+  chrome.runtime.onMessage.addListener((request) => {
+    if (request.action === 'pushResult') showPushToast(request);
+  });
+
   const AI_PANEL_ID = '__lc2gh_ai_panel';
   const MAX_HINT_LEVEL = 3;
 

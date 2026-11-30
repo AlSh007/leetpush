@@ -5,6 +5,7 @@
   "description": "Push submitted LeetCode solutions directly to GitHub.",
   "permissions": [
     "storage",
+    "notifications",
     "activeTab",
     "scripting"
   ],

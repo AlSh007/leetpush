@@ -119,6 +119,22 @@ function handleGetHint(request, sendResponse) {
   });
 }
 
+function notify(title, message, tabId, ok) {
+  if (tabId != null) {
+    chrome.tabs.sendMessage(tabId, { action: "pushResult", ok, title, detail: message }, () => {
+      void chrome.runtime.lastError; // tab closed or navigated away
+    });
+  }
+  chrome.notifications.create({
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title,
+    message
+  }, () => {
+    if (chrome.runtime.lastError) console.warn('[LeetCode Extension BG] notification failed:', chrome.runtime.lastError.message);
+  });
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "analyzeComplexity") {
     handleAnalyzeComplexity(request, sendResponse);
@@ -133,6 +149,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action !== "pushToGitHub") return;
 
     console.log('[LeetCode Extension BG] Received pushToGitHub request for:', request.filename);
+    const tabId = sender && sender.tab ? sender.tab.id : null;
     
     const { filename, code, repo, token, description = "", dirName = "", language = "", metadata = {}, extractionMethod = "", lineCount = 0, charCount = 0 } = request;
     
@@ -269,8 +286,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         ]);
         // Log results to the service worker console for debugging. If desired, store status in chrome.storage.
         console.log('[LeetCode Extension BG] ✅ GitHub upsert completed successfully!', { readme: results[0], solution: results[1] });
+        notify("Pushed to GitHub", `${solutionPath} saved to ${repo}`, tabId, true);
       } catch (err) {
         console.error('[LeetCode Extension BG] ❌ GitHub upsert failed:', err);
+        const reason = /\(401\)/.test(err.message) ? "Token rejected (401). Update it in the popup." : err.message.slice(0, 120);
+        notify("GitHub push failed", reason, tabId, false);
       }
     })();
 
